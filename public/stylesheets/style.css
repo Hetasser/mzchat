@@ -1,8 +1,16 @@
 body {
-  padding: 50px;
-  font: 14px "Lucida Grande", Helvetica, Arial, sans-serif;
+    font: 10px "Lucida Grande", Helvetica, Arial, sans-serif;
+    background-color: #dfe38d;
 }
-
-a {
-  color: #00B7FF;
+.chatDiv {
+    left: 0px;
+    width: 400px;
+    height: fit-content;
+    background-color: #dfe38d;
+}
+.chatBox {
+    width: 400px;
+    height: fit-content;
+    background-color: #dfe38d;
+    overflow-wrap: break-word;
 }

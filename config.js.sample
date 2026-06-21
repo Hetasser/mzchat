@@ -1,0 +1,23 @@
+var config = {};
+config.redis = {};
+config.web = {};
+config.db = {};
+config.oauth2 = {};
+
+config.web.port = process.env.WEB_PORT || 3000;
+
+config.db.host = 'localhost';
+config.db.port = 5432;
+config.db.login = '';
+config.db.password = '';
+config.db.database = '';
+
+config.oauth2.clientid = '';
+config.oauth2.clientsecret = '';
+config.oauth2.authendpoint = '';
+config.oauth2.tokenurl = '';
+config.oauth2.callback = '';
+
+
+
+module.exports = config;
