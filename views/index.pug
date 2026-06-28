@@ -2,16 +2,19 @@ extends layout
 
 block content
   div(class='chatDiv' id='chatDiv')
-    select#roomSelect
-      each room in rooms
-        option(value=room.id) #{room.name}
-    input#delBtn(type='button' name='delbtn' value='Retirer') 
+    select#roomSelect(class='roomSelect')
+    input#delBtn(type='button' name='delbtn' value='Sortir') 
+    br
     div(class='addRoom' id='addRoom' hidden)
         input#nameRoomInput(type='text' name='newRoomName' value='' placeholder='Nom de la room' title='Nom de la room')  
         input#trollsListInput(type='text' name='newRoomUserList' value='' placeholder='112873,109327,61214' title='liste des numéros de trolls séparés par des virgules')  
         input#roomAddBtn(type='button' name='addbtn' value='Créer')  
-    br
-    div(class='chatBox' id='chatBox')
-    input#msgInput(type='text' name='msgInput')  
+    hr
+    div(id='userlistDiv') #{rooms[0].name} (#{rooms[0].userlist})
+    input#adduserbtn(type='button' name='adduserbtn' class='adduserbtn' value='Ajouter') 
+    input#adduserlist(type='text' name='adduserlist' class='adduserlist')  
+    hr    
+    div(class='chatBox' id="chatBox")
+    textarea#msgInput(name='msgInput' class='msgInput' rows="5")  
     br
   script(type='text/javascript', src='/js/index.js')

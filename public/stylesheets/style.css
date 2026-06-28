@@ -4,13 +4,64 @@ body {
 }
 .chatDiv {
     left: 0px;
-    width: 400px;
+    width: 395px;
     height: fit-content;
     background-color: #dfe38d;
 }
+.roomSelect {
+    width: 300px;
+}
+
+.msgInput {
+    width: 95%;
+}
+
 .chatBox {
-    width: 400px;
+    width: 395px;
+    height: 450px;
+    background-color: #dfe38d;
+    overflow-wrap: break-word;
+    border-collapse: collapse; 
+    overflow: scroll
+}
+
+.timeStampTd_pair {
+    width: 60px;
     height: fit-content;
     background-color: #dfe38d;
     overflow-wrap: break-word;
 }
+
+.timeStampTd_impair {
+    width: 60px;
+    height: fit-content;
+    background-color: #a3a665;
+    overflow-wrap: break-word;
+}
+
+.userTd_pair {
+    width: 80px;
+    height: fit-content;
+    background-color: #dfe38d;
+    overflow-wrap: break-word;
+}
+
+.userTd_impair {
+    width: 80px;
+    height: fit-content;
+    background-color: #a3a665;
+    overflow-wrap: break-word;
+}
+
+.texteTd_pair {
+    height: fit-content;
+    background-color: #dfe38d;
+    overflow-wrap: break-word;
+}
+
+.texteTd_impair {
+    height: fit-content;
+    background-color: #a3a665;
+    overflow-wrap: break-word;
+}
+

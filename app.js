@@ -6,26 +6,44 @@ var logger = require('morgan');
 const http = require('http');
 const { Server } = require("socket.io");
 var config = require('./config.js');
-var db = require('./lib/database');
 var passport = require('passport');
 const OAuth2Strategy = require('passport-oauth2');
 var session = require('express-session');
-const url = require('url');
-//const axios = require('axios');
+//const fetch = require('node-fetch');
 
+const fetch = (...args) => import('node-fetch').then(({ default: fetch }) => fetch(...args));
+
+var db = require('./lib/database');
+var user = require('./lib/user');
+var room = require('./lib/room');
 
 var indexRouter = require('./routes/index');
+var errorRouter = require('./routes/error');
+
 const { on } = require('cluster');
 
 var app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+const io = new Server(server); 
+ 
 
-app.use(session({
+// tentative de pouvoir utiliser la session dans le socket
+const wrap = middleware => (socket, next) => middleware(socket.request, {}, next);
+
+const sessionMiddleware = session({
     secret: config.web.sessionSecret,
     resave: true,
-    saveUninitialized: true }));
+    saveUninitialized: true,
+    cookie: {
+        path: '/',
+        httpOnly: true,
+        secure: false,
+        SameSite: 'None',
+        maxAge: 86400,
+    }
+});
 
+app.use(sessionMiddleware);
 
 // view engine setup
 app.set('views', path.join(__dirname, 'views'));
@@ -36,42 +54,59 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
+app.use(passport.initialize());
+app.use(passport.session());
 
 passport.use(new OAuth2Strategy({
-    authorizationURL: config.oauth2.authendpoint, 
+    authorizationURL: config.oauth2.authendpoint,
     tokenURL: config.oauth2.tokenurl,
     clientID: config.oauth2.clientid,
     clientSecret: config.oauth2.clientsecret,
     callbackURL: config.oauth2.callback,
-    scope: 'profile',
+    scope: 'profile openid',
     state: true
-
 },
     async function (accessToken, refreshToken, profile, cb) {
+
         const accessSplit = accessToken.split('.');
         const accessObject = JSON.parse(Buffer.from(accessSplit[1], 'base64').toString('utf-8'));
-        res = await db.getUser(accessObject.sub).then(async (value) => {
-            if (value.rows.length === 0) {
-                res = await db.createUser(accessObject).then((value) => {
-                    userItem = value.rows[0];
-                });
-                res = await db.createRoom(accessObject.sub).then((value) => {
-                    roomId = value.rows[0].id;
-                });
-                res = await db.addUsersToRoom(roomId, accessObject.sub).then((value) => {
-                });
-            }
-            userItem = value.rows[0];
-            return cb(null, userItem);
-        });    
-        /*    
-        const response = await axios({
-            method: 'get',
-            url: 'https://games.mountyhall.com/mountyhall/libs/oauth2/userinfo.php?accessToken=' + accessToken,
-            responseType: 'stream',
-        });
-        console.log('response',response);
-        */
+
+        const headers = {
+            'cache-control': 'no-cache',
+            'content-type': 'application/x-www-form-urlencoded',
+            'accept': '*',
+            'accept-encoding': 'gzip, deflate',
+            'authorization': "bearer " + accessToken,
+            'scope': 'profile openid'
+        };
+
+
+        const userProfilePromise = await fetch(config.oauth2.profileurl, { method: 'GET', headers: headers });
+        const userProfile = await userProfilePromise.json();
+
+        let userMZChat = {
+            id: userProfile.sub,
+            nom: userProfile.nom,
+            key: accessObject.id,
+        }
+
+        let userItem;
+
+        let currentUserExists = await user.exists(userMZChat);
+
+        if (!currentUserExists) {
+            const currentUser = await user.create(userMZChat);
+            const newRoom = await room.create(currentUser.nom);
+            await room.addUser(newRoom, currentUser);
+            await user.setCurrentRoom(currentUser, newRoom);
+        }
+
+        let currentUser = await user.getInfos(userMZChat);
+        currentUser.roomInfos = await room.getInfos(currentUser.currentroomid);
+
+        session.userMZChat = currentUser;
+
+        return cb(null, userMZChat); 
     }
 ));
 
@@ -82,91 +117,187 @@ passport.serializeUser(function (user, done) {
 passport.deserializeUser(function (user, done) {
     done(null, user);
 });
- 
-app.use('/', indexRouter);
 
-app.get('/auth/mh',
-    passport.authenticate('oauth2'),);
+app.use('/', indexRouter);
+app.use('/error', errorRouter);
+
+app.get('/auth/mh/',
+    passport.authenticate('oauth2', { scope: 'profile openid' })
+);
 
 app.get('/auth/mh/callback',
     passport.authenticate('oauth2', { failureRedirect: '/error' }), 
-    function (req, res) { 
+    function (req, res) {
         // Successful authentication, redirect home.
         res.redirect('/');
     });
 
 let roomList;
 
+io.use(wrap(session({
+    secret: config.web.sessionSecret,
+    resave: true,
+    saveUninitialized: true
+})));
+
+function onlyForHandshake(middleware) {
+    return (req, res, next) => {
+        const isHandshake = req._query.sid === undefined;
+        if (isHandshake) {
+            middleware(req, res, next);
+        } else {
+            next();
+        }
+    };
+}
+
+io.engine.use(onlyForHandshake(sessionMiddleware));
+io.engine.use(onlyForHandshake(passport.session()));
+io.engine.use(
+    onlyForHandshake((req, res, next) => {
+        if (req.user) {
+            next();
+        } else {
+            res.writeHead(401);
+            res.end();
+        }
+    }),
+);
+
+
 
 io.on('connection', async (socket) => {
 
-    const roomListPromise = await db.getUsersRooms(userItem.id_mh).then(value => {
-        roomList = value.rows; 
+    // première connexion
+    console.log('user connected'); 
 
+    const session = passport.session; 
+    const sessionUser = socket.request.user;
+    const currentUser = await user.getInfos(sessionUser);
+
+    let roomList = await user.getRooms(currentUser);
+    console.log(roomList);
+    roomList.forEach((room) => {
+        const roomId = room.id;
+        socket.join(roomId);
     });
 
-    roomId = roomList.length > 0 ? roomList[0].id : 0
+    //TODO 
+    /**
+     * - rajouter un socket.join(roomId pour chaque room de la liste ?); 
+     * - remplacer tous les emit par un to(roomId).emit;
+     */
 
-    const msgList = await db.getLastMessages(25, roomId).then(value => {
-        socket.emit('refresh room', value.rows, roomId); 
-    }); 
+    if (currentUser.currentroomid === null || currentUser.currentroomid === undefined) { 
+        currentUser.currentroomid = roomList[0].id;
+    }
+
+    let currentRoom = await room.getInfos(currentUser.currentroomid);
+    currentUser.roomInfos = currentRoom;
+    let messageList = await room.getLastMessages(currentRoom, 25);
+
     
-    socket.on('chat message', async (msg) => {
-        await db.checkAllowedUser(userItem.id_mh, msg.roomId).then(async (value) => {
-            if (value.rows.length > 0) {
-                console.log("into addMessageToRoom ");
-                await db.addMessageToRoom(userItem.id_mh, msg.message, msg.roomId).then(value => {
-                    const msgList = db.getLastMessages(25, msg.roomId).then(value => {
-                        io.emit('refresh room', value.rows, msg.roomId);
-                    });
-                });
-            }
-        });
+    io.to(currentRoom.id).emit('refresh room', messageList, currentUser, roomList, currentRoom);
+
+    socket.on('add room user', async (roomId, addUsersList) => {
+        let newRoom = await room.getInfos(roomId);
+        if (await room.isUserAllowed(newRoom, currentUser)) {
+            var usersListArray = addUsersList.match(/-?\d+/g);
+            usersListArray.forEach(async (userId) => {
+                addedUser = await user.getInfosFromId(userId);
+                if (addedUser !== null && addedUser !== undefined) {
+                    await room.addUser(newRoom, addedUser);
+                }
+            });
+        }
+        let messageList = await room.getLastMessages(newRoom, 25);
+        let roomList = await user.getRooms(currentUser);
+
+        io.to(currentRoom.id).emit('refresh room', messageList, currentUser, roomList, newRoom);
+
     });
 
-    socket.on('change room', async (roomId) => {
-        await db.checkAllowedUser(userItem.id_mh, roomId).then(async (value) => {
-            if (value.rows.length > 0) {
-                const msgList = await db.getLastMessages(25, roomId).then(value => {
-                    io.emit('refresh room', value.rows, roomId);
-                });
-            }
-        });
+    socket.on('chat message', async (msg) => {
+        let newRoom = await room.getInfos(msg.roomId);
+
+        if (await room.isUserAllowed(newRoom, currentUser)) {
+            await room.addMessage(currentUser, newRoom, msg.message);
+        }
+        let messageList = await room.getLastMessages(newRoom, 25);
+        let roomList = await user.getRooms(currentUser);
+
+        io.to(currentRoom.id).emit('refresh room', messageList, currentUser, roomList, newRoom);
     });
+
+    socket.on('change room', async (roomId) => { 
+        let newRoom = await room.getInfos(roomId);
+
+        if (await room.isUserAllowed(newRoom, currentUser)) { 
+            await user.setCurrentRoom(currentUser, newRoom);
+            currentUser.currentroomid = roomId;
+            currentUser.roomInfos = await room.getInfos(currentUser.currentroomid);
+        }
+        let messageList = await room.getLastMessages(newRoom, 25);
+        let roomList = await user.getRooms(currentUser);
+
+        io.to(currentRoom.id).emit('refresh room', messageList, currentUser, roomList, newRoom);
+
+        });
 
     socket.on('add room', async (infoMessage) => {
-        const createRoom = await db.createRoom(infoMessage.roomName).then(async (value) => {
-            console.log('room created', value.rows);
-            if (value.rows.length > 0) {
-                roomId = value.rows[0].id;
-                var usersListArray = infoMessage.usersList.split(',');
-                if (usersListArray.indexOf(userItem.id_mh) < 0) { usersListArray.push(userItem.id_mh); }
-                usersListArray.forEach(async (userId) => {
-                    await db.addUsersToRoom(roomId, userId).then(async (value) => {
-                        await db.getUsersRooms(userItem.id_mh).then((value) => {
-                            roomList = value.rows;
-                            io.emit('refresh rooomList', roomList);
-                        });
-                    });
-                });
-            }
-        });                
-    });
+        const newRoom = await room.create(infoMessage.roomName);
+        let usersListArray = infoMessage.usersList.match(/-?\d+/g);
 
-    socket.on('delete room', async (room) => {
-        await db.checkAllowedUser(userItem.id_mh, room.roomId).then(async (value) => {
-            if (value.rows.length > 0) {
-                await db.removeUserFromRoom(room.roomId, userItem.id_mh);
-                roomListDeletePromise = await db.getUsersRooms(userItem.id_mh).then(async (value) => {
-                    roomList = value.rows;
-                    io.emit('refresh rooomList', roomList);
-                    const msgList = await db.getLastMessages(25, roomId[0]).then(value => {
-                        io.emit('refresh room', value.rows, roomId[0]);
-                    });
-                });
+        if (usersListArray !== null || usersListArray !== undefined) {
+            usersListArray = new Array();
+        }
+
+        if (usersListArray.indexOf(currentUser.id) < 0) {
+            usersListArray.push(currentUser.id);
+        }
+        usersListArray.forEach(async (userId) => {
+            const addedUser = await user.getInfosFromId(userId);
+            if (addedUser !== null && addedUser !== undefined) {
+                await room.addUser(newRoom, addedUser);
             }
         });
+
+        await user.setCurrentRoom(currentUser, newRoom);
+
+        currentUser.currentroomid = newRoom.id;
+        currentUser.roomInfos = await room.getInfos(newRoom.id);
+        let roomList = await user.getRooms(currentUser);
+
+        let messageList = await room.getLastMessages(newRoom.id, 25);
+
+        io.to(currentRoom.id).emit('refresh room', messageList, currentUser, roomList, newRoom);
+
+    });
+
+    socket.on('leave room', async (roomInfos) => {
+        const thisRoom = await room.getInfos(roomInfos.roomId);
+        let newRoom;
+
+        if (await room.isUserAllowed(thisRoom,currentUser )) {
+            await room.removeUser(thisRoom, currentUser);
+            const roomList = await user.getRooms(currentUser);
+            currentUser.currentroomid = roomList[0].id;
+            newRoom = roomList[0];
+            await user.setCurrentRoom(currentUser, newRoom);
+        }
+
+        currentUser.roomInfos = await room.getInfos(currentUser.currentroomid);
+
+        let roomList = await user.getRooms(currentUser);
+
+        let messageList = await room.getLastMessages(newRoom, 25);
+
+        io.to(currentRoom.id).emit('refresh room', messageList, currentUser, roomList, newRoom);
     }); 
+
+    socket.on('update session', async (key, value) => {
+        currentUser[key] = value;
+    });
 
 
     socket.on('disconnect', () => {
@@ -180,7 +311,7 @@ server.listen(config.web.port, () => {
  
 // catch 404 and forward to error handler 
 app.use(function(req, res, next) {
-  next(createError(404));
+    next(createError(404));
 });
 
 // error handler
